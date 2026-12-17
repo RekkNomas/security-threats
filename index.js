@@ -1,10 +1,9 @@
 const express = require('express');
+const path = require('node:path');
 const app = express();
-const PORT = 4200;
+const www = path.join(__dirname, 'www');
 
-app.use(express.static('www'));
-app.get('/', (req, res) => {
-  res.redirect('/');
-});
-
-app.listen(PORT, () => console.log(`App started on port ${PORT}`));
+app.disable('x-powered-by');
+app.use(express.static(www));
+app.get(['/', '/home'], (req, res) => res.sendFile(path.join(www, 'index.html')));
+app.listen(4200, () => console.log('App started on port 4200'));

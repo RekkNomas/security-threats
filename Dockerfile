@@ -1,21 +1,19 @@
-FROM node:20-alpine
-RUN apk add --no-cache python3 g++ make
-LABEL authors="Carlos Rodriguez Dominguez"
-
+FROM node:24-alpine AS build
 WORKDIR /usr/app
-RUN npm install -g @angular/cli
-COPY ./ /usr/app
-RUN rm package-lock.json
-RUN npm install
+COPY package*.json ./
+RUN npm ci
+COPY . .
 RUN npm run build
-RUN printf "node index.js &\ncd server\nnode index.js\n" > entrypoint.sh
 
-WORKDIR /usr/app/server
-RUN rm package-lock.json
-RUN npm install
-
-EXPOSE 4200
-EXPOSE 8080
-
+FROM node:24-alpine
 WORKDIR /usr/app
-CMD ["/bin/sh", "entrypoint.sh"]
+COPY package*.json ./
+RUN npm ci --omit=dev
+COPY server/package*.json ./server/
+RUN npm ci --prefix server --omit=dev
+COPY --from=build /usr/app/www ./www
+COPY index.js ./
+COPY server/index.js server/server.db server/v1.txt ./server/
+USER node
+EXPOSE 4200 8080
+CMD ["sh", "-c", "node index.js & exec node server/index.js"]

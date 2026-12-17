@@ -1,63 +1,65 @@
 const express = require('express');
-const sqlite3 = require('sqlite3').verbose();
-const app = express();
-const PORT = 8080;
-const exec = require('child_process').exec;
+const { DatabaseSync } = require('node:sqlite');
+const { randomBytes } = require('node:crypto');
+const { readFileSync } = require('node:fs');
+const path = require('node:path');
 
-app.get('/check-updates', (req, res) => {
-  res.set('Access-Control-Allow-Origin', '*');
-  const appVersionFile= req.query.versionFile;
-  const command = `cat ${appVersionFile}.txt`;
-  console.log(command);
-  exec(command, (err, output) => {
-    if (err) {
-      res.status(500).send(err);
-      return;
+function createApp(db) {
+  const app = express();
+  const origins = new Set(['http://localhost:8100', 'http://localhost:4200']);
+  const sessions = new Map();
+  const version = readFileSync(path.join(__dirname, 'v1.txt'), 'utf8').trim();
+  const login = db.prepare('SELECT id, username FROM users WHERE username = ? AND password = ?');
+  const messages = db.prepare('SELECT * FROM messages WHERE user_id = ?');
+
+  app.disable('x-powered-by');
+  app.use((req, res, next) => {
+    res.vary('Origin');
+    const origin = req.get('Origin');
+    if (origins.has(origin)) {
+      res.set('Access-Control-Allow-Origin', origin);
+      res.set('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+      res.set('Access-Control-Allow-Methods', 'GET, POST');
     }
-    res.send({version: output.trim()});
+    if (req.method === 'OPTIONS') return res.sendStatus(204);
+    next();
   });
-});
+  app.use(express.json({limit: '8kb'}));
 
-const db = new sqlite3.Database('server.db');
+  app.get('/check-updates', (req, res) => {
+    if (req.query.versionFile !== 'v1') return res.sendStatus(400);
+    res.json({version});
+  });
 
-app.get('/login', (req, res) => {
-  res.set('Access-Control-Allow-Origin', '*');
-  const myUser = req.query.username;
-  const myPassword = req.query.password;
-  if (!myUser || !myPassword) {
-    res.status(500).send({error: 'username and password are required'});
-    return;
-  }
-  const sql = `SELECT * FROM users WHERE username='${myUser}' AND password='${myPassword}'`;
-  console.log(sql);
-  db.get(sql, (err, row) => {
-    if (err) {
-      res.status(500).send({error: err});
-    } else if (!row) {
-      res.status(500).send({error: 'user not found'});
-    } else {
-      res.send(row);
+  app.post('/login', (req, res) => {
+    const {username, password} = req.body || {};
+    if (typeof username !== 'string' || typeof password !== 'string' || !username || !password) {
+      return res.sendStatus(400);
     }
+    const user = login.get(username, password);
+    if (!user) return res.sendStatus(401);
+    const token = randomBytes(32).toString('hex');
+    sessions.set(token, user.id);
+    setTimeout(() => sessions.delete(token), 15 * 60 * 1000).unref();
+    res.set('Cache-Control', 'no-store').json({...user, token});
   });
-});
 
-app.get('/messages', (req, res) => {
-  res.set('Access-Control-Allow-Origin', '*');
-  const myUser = req.query.userId;
-  if (!myUser) {
-    res.status(500).send({error: 'user id not provided'});
-    return;
-  }
-
-  const sql = `SELECT * FROM messages WHERE user_id='${myUser}'`;
-  console.log(sql);
-  db.all(sql, (err, rows) => {
-    if (err) {
-      res.status(500).send({error: err});
-    } else {
-      res.send(rows);
-    }
+  app.get('/messages', (req, res) => {
+    const auth = req.get('Authorization') || '';
+    const id = auth.startsWith('Bearer ') && sessions.get(auth.slice(7));
+    if (!id) return res.sendStatus(401);
+    res.set('Cache-Control', 'no-store').json(messages.all(id));
   });
-});
 
-app.listen(PORT,()=>console.log(`Server started on port ${PORT}`));
+  app.use((err, req, res, next) => {
+    res.sendStatus(err.status === 400 || err.status === 413 ? err.status : 500);
+  });
+  return app;
+}
+
+if (require.main === module) {
+  const db = new DatabaseSync(path.join(__dirname, 'server.db'), {readOnly: true});
+  createApp(db).listen(8080, () => console.log('Server started on port 8080'));
+}
+
+module.exports = { createApp };

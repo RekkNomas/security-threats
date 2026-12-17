@@ -1,4 +1,4 @@
-import { Component } from '@angular/core';
+import { Component, inject } from '@angular/core';
 import {
   IonHeader,
   IonToolbar,
@@ -11,9 +11,8 @@ import {
 } from '@ionic/angular/standalone';
 import {DatePipe, NgForOf, NgIf} from '@angular/common';
 import {Message} from '../models/message';
-import {HttpClient} from '@angular/common/http';
+import {HttpClient, HttpHeaders} from '@angular/common/http';
 import {FormsModule} from '@angular/forms';
-import {DomSanitizer} from '@angular/platform-browser';
 import {environment} from '../../environments/environment';
 
 @Component({
@@ -30,21 +29,23 @@ export class HomePage {
   protected username: string = '';
   protected password: string = '';
 
-  constructor(private httpClient: HttpClient,
-              private alertController: AlertController,
-              private domSanitizer: DomSanitizer) {
-    this.httpClient.get(`${environment.serviceUrl}/check-updates?versionFile=v1`).subscribe((result: any) =>{
+  private readonly httpClient = inject(HttpClient);
+  private readonly alertController = inject(AlertController);
+
+  constructor() {
+    this.httpClient.get<{version: string}>(`${environment.serviceUrl}/check-updates?versionFile=v1`).subscribe((result) => {
       this.version = result.version;
     });
   }
 
   async login() {
     this.messages = [];
-    this.httpClient.get<{id: string; username: string; password: string}>(`${environment.serviceUrl}/login?username=${this.username}&password=${this.password}`).subscribe({
+    this.httpClient.post<{id: string; username: string; token: string}>(`${environment.serviceUrl}/login`,
+      {username: this.username, password: this.password}).subscribe({
       next: result => {
-        const userId = result.id;
-        if (userId) {
-          this.httpClient.get<Message[]>(`${environment.serviceUrl}/messages?userId=${userId}`).subscribe({
+        if (result.token) {
+          const headers = new HttpHeaders({Authorization: `Bearer ${result.token}`});
+          this.httpClient.get<Message[]>(`${environment.serviceUrl}/messages`, {headers}).subscribe({
             next: messages => {
               this.messages = messages;
             },
@@ -72,9 +73,5 @@ export class HomePage {
         await alert.present();
       }
     });
-  }
-
-  unsafeHtml(contents: string) {
-    return this.domSanitizer.bypassSecurityTrustHtml(contents);
   }
 }
